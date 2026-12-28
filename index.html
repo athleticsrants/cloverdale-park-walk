@@ -77,7 +77,7 @@ kbd{font:inherit;font-weight:700;border:1.5px solid var(--ink);border-radius:4px
 <script type="module">
 /* ───────────── Settings ───────────── */
 const LAT0 = 38.6227, LON0 = -77.3187;
-const VERSION = 'Dec 28 e';     // shown in the panel, to tell a stale page from a new one
+const VERSION = 'Dec 28 f';     // shown in the panel, to tell a stale page from a new one
 const SEC = 800;             // the world is built in square blocks this many metres wide
 const LIMIT = 8000;          // how far from the park you can go, about 5 miles
 const RADIUS = 1000;         // a loaded map file has to cover this much around the park
@@ -330,7 +330,7 @@ function photoGround(pic, rings) {
     if (!got.length) continue; got.sort((a, b) => a[1] - b[1]); const m = got[got.length * .6 | 0]; g.fillStyle = g.strokeStyle = `rgb(${m[0]},${m[1]},${m[2]})`; g.beginPath(); r.forEach((p, i) => g[i ? 'lineTo' : 'moveTo']((p.x - sec.x0) * k, (p.z - sec.z0) * k)); g.closePath(); g.fill(); for (const [w, o] of [[5, .35], [3.4, .6], [2, 1]]) { g.globalAlpha = o; g.lineWidth = w * k; g.stroke(); } g.globalAlpha = 1;
   }
   const t = new THREE.CanvasTexture(v); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; t.onUpdate = () => { v.width = v.height = 1; t.onUpdate = null; };
-  const m = new THREE.MeshLambertMaterial({ map: t }); m.onBeforeCompile = s => { s.uniforms.grain = { value: T.grass }; s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vG;varying float vD;').replace('#include <project_vertex>', '#include <project_vertex>\nvG=position.xz;vD=-mvPosition.z;'); s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 vG;varying float vD;uniform sampler2D grain;').replace('#include <map_fragment>', '#include <map_fragment>\nfloat gr=texture2D(grain,vG*.3333).r*.65+texture2D(grain,vG*.071).r*.35;diffuseColor.rgb*=1.12*mix(gr/.55,1.,smoothstep(25.,160.,vD)*.75);'); }; m.customProgramCacheKey = () => 'photo'; return m;
+  const m = new THREE.MeshLambertMaterial({ map: t }); m.onBeforeCompile = s => { s.uniforms.grain = { value: T.grass }; s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vG;varying float vD;').replace('#include <project_vertex>', '#include <project_vertex>\nvG=position.xz;vD=-mvPosition.z;'); s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 vG;varying float vD;uniform sampler2D grain;').replace('#include <map_fragment>', '#include <map_fragment>\nfloat gr=texture2D(grain,vG*.3333).r*.65+texture2D(grain,vG*.071).r*.35;diffuseColor.rgb*=1.04*mix(gr/.55,1.,smoothstep(25.,160.,vD)*.75);'); }; m.customProgramCacheKey = () => 'photo'; return m;
 }
 function buildGround(pic, rings) {
   const n = SEC / TG + 1, p = [], nn = [], c = [], u = [], ix = [], col = lin('#8a9a62');
@@ -566,24 +566,32 @@ async function loadCounty(b0) {
 
 /* Aerial photo (USGS/USDA NAIP, public domain): read once for the colour of each roof and driveway. */
 let aerial = null, photo = false, seenTrees = false;
-async function photoOf(q, px, extra) {
-  const k = 20037508.342789244, merc = (x, z) => [lonOf(x) / 180 * k, Math.asinh(Math.tan(latOf(z) * D2R)) / Math.PI * k], [x0, y0] = merc(q.x0, q.z1), [x1, y1] = merc(q.x1, q.z0);
-  const r = await fetch('https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPPlus/ImageServer/exportImage?' + new URLSearchParams({ bbox: [x0, y0, x1, y1].join(','), bboxSR: 3857, imageSR: 3857, size: px + ',' + px, format: 'jpgpng', ...extra, f: 'image' }), { signal: AbortSignal.timeout?.(30000) });
-  if (!r.ok || !/image/.test(r.headers.get('content-type') || '')) throw new Error('no photo'); const b = await createImageBitmap(await r.blob()), v = document.createElement('canvas'); v.width = v.height = px; const g = v.getContext('2d', { willReadFrequently: true }); g.drawImage(b, 0, 0, px, px); const t = g.getImageData(0, 0, px, px).data;
-  let lit = 0; for (let i = 0; i < t.length; i += 4 * 997) if (t[i] + t[i + 1] + t[i + 2] > 30 && t[i + 3] > 0) lit++; if (lit < t.length / (4 * 997) * .6) throw new Error('photo is blank here');
-  return { v, g, px, at: (x, z) => { const u = (x - q.x0) / SEC * px | 0, w = (z - q.z0) / SEC * px | 0; if (u < 0 || w < 0 || u >= px || w >= px) return null; const o = (w * px + u) * 4; return [t[o], t[o + 1], t[o + 2]]; } };
+const HAZE_LOW = [46, 58, 72], photoJobs = new Map(); let photosOut = 0;      // haze level of these photos, measured from their darkest parts
+function photoBlob(q) {      // the photo server can take 5 to 20 seconds, so pictures are asked for early and kept
+  if (photoJobs.has(q.key)) return photoJobs.get(q.key); if (photoJobs.size > 90) photoJobs.delete(photoJobs.keys().next().value);
+  const job = (async () => {
+    const at = 'https://saved.map/photo/' + q.key; try { const c = await (await caches.open(CACHE_KEY)).match(at); if (c) return await c.blob(); } catch (e) {}
+    const k = 20037508.342789244, merc = (x, z) => [lonOf(x) / 180 * k, Math.asinh(Math.tan(latOf(z) * D2R)) / Math.PI * k], [x0, y0] = merc(q.x0, q.z1), [x1, y1] = merc(q.x1, q.z0), px = TOUCH ? 1024 : 1400; photosOut++;
+    try {
+      let err; for (let i = 0; i < 2; i++) try { const r = await fetch('https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPPlus/ImageServer/exportImage?' + new URLSearchParams({ bbox: [x0, y0, x1, y1].join(','), bboxSR: 3857, imageSR: 3857, size: px + ',' + px, format: 'jpg', renderingRule: '{"rasterFunction":"NaturalColor"}', f: 'image' }), { signal: AbortSignal.timeout?.(50000) });
+        if (!r.ok || !/image/.test(r.headers.get('content-type') || '')) throw new Error('no photo'); const b = await r.blob(); try { await (await caches.open(CACHE_KEY)).put(at, new Response(b)); } catch (e) {} return b; } catch (e) { err = e; } throw err;
+    } finally { photosOut--; }
+  })(); job.catch(() => setTimeout(() => photoJobs.delete(q.key), 15000)); photoJobs.set(q.key, job); return job;
 }
 async function loadAerial(q) {
-  const [rgb, ir] = await Promise.all([photoOf(q, TOUCH ? 1024 : 2048, { renderingRule: '{"rasterFunction":"NaturalColor"}' }), photoOf(q, 800, { renderingRule: '{"rasterFunction":"None"}', bandIds: '3,0,1' }).catch(() => null)]);
-  photo = true; const a = { at: rgb.at, pic: rgb, canopy: null }; await pause();
-  if (ir) {      // leaves are bright in infrared and dark in red; crowns are darker than lawns
-    const n = SEC / 2, veg = new Uint8Array(n * n), lum = new Float32Array(n * n), greens = []; for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { let N = 0, V = 0, G = 0; for (const [e, f] of [[.5, .5], [1.5, .5], [.5, 1.5], [1.5, 1.5]]) { const c = ir.at(q.x0 + i * 2 + e, q.z0 + j * 2 + f); N += c[0]; V += c[1]; G += c[2]; } const nd = (N - V) / (N + V + 1), k = j * n + i; lum[k] = V + G; if (nd > .12) { veg[k] = 1; greens.push(lum[k]); } }
-    if (greens.length > 400) {
-      const hist = new Float64Array(256); let top = 1; for (const v of greens) top = Math.max(top, v); for (const v of greens) hist[v / top * 255 | 0]++; let sum = 0, w = 0, sb = 0, best = -1, thr = 128; for (let i = 0; i < 256; i++) sum += i * hist[i]; for (let i = 0; i < 256; i++) { w += hist[i]; if (!w || w === greens.length) continue; sb += i * hist[i]; const a1 = sb / w, a2 = (sum - sb) / (greens.length - w), v = w * (greens.length - w) * (a1 - a2) ** 2; if (v > best) { best = v; thr = i; } }
-      const cut = thr / 255 * top, C = new Uint8Array(n * n); let m = 0; for (let k = 0; k < C.length; k++) if (veg[k] && lum[k] < cut) { C[k] = 1; m++; } if (m > C.length * .008 && m < C.length * .93) a.canopy = { n, C, ir, at: (x, z) => { const i = (x - q.x0) / 2 | 0, j = (z - q.z0) / 2 | 0; return i < 0 || j < 0 || i >= n || j >= n ? 0 : C[j * n + i]; } };
-    }
-  }
-  return a;
+  const b = await createImageBitmap(await photoBlob(q)), px = b.width, v = document.createElement('canvas'); v.width = v.height = px; const g = v.getContext('2d', { willReadFrequently: true }); g.drawImage(b, 0, 0); b.close?.(); const img = g.getImageData(0, 0, px, px), t = img.data; await pause();
+  let lit = 0; for (let i = 0; i < t.length; i += 3988) if (t[i] + t[i + 1] + t[i + 2] > 30) lit++; if (lit < t.length / 3988 * .6) throw new Error('photo is blank here');
+  const lut = HAZE_LOW.map(lo => Uint8ClampedArray.from({ length: 256 }, (_, i) => 255 * Math.max(0, (i - lo) / (255 - lo)) ** .95)); for (let y = 0; y < px; y++) { for (let i = y * px * 4, e = i + px * 4; i < e; i += 4) { t[i] = lut[0][t[i]]; t[i + 1] = lut[1][t[i + 1]]; t[i + 2] = lut[2][t[i + 2]]; } if (y % 200 === 0) await pause(); }
+  const at = (x, z) => { const u = (x - q.x0) / SEC * px | 0, w = (z - q.z0) / SEC * px | 0; if (u < 0 || w < 0 || u >= px || w >= px) return null; const o = (w * px + u) * 4; return [t[o], t[o + 1], t[o + 2]]; };
+  // tree crowns: dark, greenish and rough, on a 2 m grid (lawns are smooth, roofs and roads are not green)
+  const n = SEC / 2, L = new Float32Array(n * n), Q = new Float32Array(n * n), X = new Float32Array(n * n), C = new Uint8Array(n * n), f = px / n, box = a => { const o = new Float32Array(n * n); for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { let s = 0, c = 0; for (let y = Math.max(0, j - 1); y <= Math.min(n - 1, j + 1); y++) for (let x = Math.max(0, i - 1); x <= Math.min(n - 1, i + 1); x++) { s += a[y * n + x]; c++; } o[j * n + i] = s / c; } return o; };
+  for (let j = 0; j < n; j++) { for (let i = 0; i < n; i++) { let l = 0, l2 = 0, x = 0; for (const [e, h] of [[.25, .25], [.75, .25], [.25, .75], [.75, .75]]) { const o = (((j + h) * f | 0) * px + ((i + e) * f | 0)) * 4, r = t[o] / 255, G = t[o + 1] / 255, B = t[o + 2] / 255, m = (r + G + B) / 3; l += m / 4; l2 += m * m / 4; x += (2 * G - r - B) / 4; } const k = j * n + i; L[k] = l; Q[k] = l2; X[k] = x; } if (j % 60 === 0) await pause(); }
+  const mL = box(L), mQ = box(Q); await pause(); const sd = new Float32Array(n * n); for (let k = 0; k < sd.length; k++) sd[k] = Math.sqrt(Math.max(0, mQ[k] - mL[k] ** 2)); const ms = box(sd), raw = new Float32Array(n * n); await pause();
+  for (let k = 0; k < raw.length; k++) raw[k] = L[k] < .42 && X[k] > -.04 && ms[k] > .045 || L[k] < .2 && X[k] > .015 ? 1 : 0; const soft = box(raw); for (let k = 0; k < C.length; k++) C[k] = soft[k] > .5 ? 1 : 0; await pause();
+  const cell = (x, z) => { const i = (x - q.x0) / 2 | 0, j = (z - q.z0) / 2 | 0; return i < 0 || j < 0 || i >= n || j >= n ? 0 : C[j * n + i]; }, ground = new Uint8ClampedArray(t), under = box(box(soft));
+  // what lies under the crowns is leaf litter, and shadows on the lawns are lifted
+  for (let y = 0; y < px; y++) { for (let x = 0; x < px; x++) { const o = (y * px + x) * 4, u = Math.min(n - 1, x / f | 0), w = Math.min(n - 1, y / f | 0), a = Math.min(1, Math.max(0, under[w * n + u] - .25) * 1.7), l = (t[o] + t[o + 1] + t[o + 2]) / 765, k = l < .3 ? Math.min(2.1, 1 + (.3 / Math.max(.05, l) - 1) * .6) : 1, d = .82 + ((x * 7919 ^ y * 104729) % 37) / 100, h = Math.min(1, Math.max(0, (.36 - l) * 5)), g0 = l * 255 * k; ground[o] = (t[o] * k * (1 - h) + g0 * 1.04 * h) * (1 - a) + 134 * d * a; ground[o + 1] = (t[o + 1] * k * (1 - h) + g0 * 1.12 * h) * (1 - a) + 121 * d * a; ground[o + 2] = (t[o + 2] * k * .93 * (1 - h) + g0 * .74 * h) * (1 - a) + 84 * d * a; } if (y % 120 === 0) await pause(); }
+  g.putImageData(new ImageData(ground, px, px), 0, 0); photo = true; return { at, pic: { v, g, px, at: (x, z) => { const u = (x - q.x0) / SEC * px | 0, w = (z - q.z0) / SEC * px | 0; if (u < 0 || w < 0 || u >= px || w >= px) return null; const o = (w * px + u) * 4; return [ground[o], ground[o + 1], ground[o + 2]]; } }, canopy: { at: cell } };
 }
 function photoColour(ring, pull = .15) {   // middle colour of the photo inside an outline, ignoring leaves
   if (!aerial) return null; const xs = ring.map(p => p.x), zs = ring.map(p => p.z), c = centroid(ring), got = []; const x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs), st = Math.max(.7, Math.max(x1 - x0, z1 - z0) / 22);
@@ -879,6 +887,7 @@ function surveyed1(b, roads, c, A) {
   if (b.type === 8) { paintPoly('curb', b.ring, null, '#4bb0cb'); b.ring.forEach((p, i) => paintSeg('path', p, b.ring[(i + 1) % b.ring.length], .7, '#d3cec2')); return; }
   if (b.type === 9 || b.type === 7) return;
   if (b.type === 4 || A < 26) return outbuilding(b, c, A);
+  if (b.type === 3 && A < 135 && (b.h || 3) < 4.3 && (M.park.get(c.x, c.z) || county.buildings.some(o => o.type === 9 && hyp(o.ring[0].x - c.x, o.ring[0].z - c.z) < 150))) { const B = fitBox(b.ring); if (B) return pavilion(B.F, B.w, B.d); }
   if (b.type !== 1 && b.type !== 2) return mappedBuilding({ t: { building: 'commercial', height: String(b.h || 5) }, ring: b.ring, holes: b.holes }, roads);
   // main wall direction, then the side that faces the street
   let sx = 0, sy = 0; b.ring.forEach((p, i) => { const q = b.ring[(i + 1) % b.ring.length], l = hyp(q.x - p.x, q.z - p.z), a = Math.atan2(q.z - p.z, q.x - p.x) * 4; sx += Math.cos(a) * l; sy += Math.sin(a) * l; });
@@ -946,7 +955,7 @@ function realHouse(F, B, ring, HT, road, low, tint) {
     if (W < .9 || D < .9) { const stack = Math.max(W, D) < 2.4 && !porches.length && r.z0 < m.z1 - .5; box(stack ? 'brick' : 'siding', shift(F, (r.x0 + r.x1) / 2, (r.z0 + r.z1) / 2), -W / 2, W / 2, -3, stack ? HT + .6 : r.z0 > m.z1 - .5 ? .3 : wallH * .55, -D / 2, D / 2, stack ? brick : siding); continue; }
     const Q = shift(F, (r.x0 + r.x1) / 2, (r.z0 + r.z1) / 2), E = shift(Q, 0, D / 2 + .02), isFront = r.z0 >= m.z1 - .8, isBack = r.z1 <= m.z0 + .8, drive = driveAt(E, 0) || driveAt(E, W / 4) || driveAt(E, -W / 4), y = one ? Math.min(2.6, wallH) : 2.75;
     if (porches.includes(r)) {   // front porch, or a plain brick landing on split-foyers
-      if (style === 'split-foyer') { box('brick', Q, -W / 2, W / 2, -3, .4, -D / 2, D / 2, brick); continue; }
+      if (style === 'split-foyer') { if (W < 4.5) box('brick', Q, -W / 2, W / 2, -3, .4, -D / 2, D / 2, brick); continue; }
       box('brick', Q, -W / 2, W / 2, -2, .35, -D / 2, D / 2, brick); const g = solid('roof', F.cx, F.cz); g.quad(at(Q, -W / 2 - .2, 3.05, -D / 2), at(Q, W / 2 + .2, 3.05, -D / 2), at(Q, W / 2 + .2, 2.65, D / 2 + .2), at(Q, -W / 2 - .2, 2.65, D / 2 + .2), dir(Q, 0, 1, .2), roof, 1); box('plain', Q, -W / 2 - .2, W / 2 + .2, 2.48, 2.65, D / 2, D / 2 + .15, WHITE); const n = Math.max(1, Math.round(W / 2.6)); for (let i = 0; i <= n; i++) { const x = -W / 2 + .1 + (W - .2) * i / n; box('plain', Q, x - .07, x + .07, .35, 2.5, D / 2 - .15, D / 2 - .01, WHITE); } continue;
     }
     if (!isBack && !isFront && drive && !newer && W < 5 && rnd() < .3) { for (const x of [-W / 2 + .1, W / 2 - .1]) for (const z of [-D / 2 + .1, 0, D / 2 - .1]) box('plain', Q, x - .06, x + .06, -1, y, z - .06, z + .06, WHITE); gable(Q, W, D, y, .8, .2, roof, siding); continue; }   // carport
@@ -1115,6 +1124,7 @@ function mappedBuilding(a, roads) {
 function mapped1(a, roads, t, r, A, B, c) {
   const spots = placesHere.filter(p => inside(p, r) || p.fuel && hyp(p.x - c.x, p.z - c.z) < 25);
   if (isPavilion(t)) return spots.some(p => p.fuel) ? bigBuilding(a, roads, c, A) : pavilion(B.F, B.w, B.d);
+  if (!spots.length && A < 135 && !/house|detached|residential/.test(t.building || '') && (M.park.get(c.x, c.z) || county?.buildings.some(o => o.type === 9 && hyp(o.ring[0].x - c.x, o.ring[0].z - c.z) < 130))) return pavilion(B.F, B.w, B.d);
   const boxy = A / B.area > .9, homey = !spots.length && A < 330 && !/commercial|retail|school|church|industrial|garage|shed|toilets/.test(t.building);
   const inPark = M.park.get(c.x, c.z);
   if (boxy && homey && A > 45 && !inPark) {   // rectangular home: full house, turned to face the nearest road
@@ -1132,7 +1142,7 @@ function mapped1(a, roads, t, r, A, B, c) {
     const E = frame((p.x + q.x) / 2, (p.z + q.z) / 2, nx, nz, by), n = Math.floor(l / 3);
     if (!small) for (let k = 0; k < n; k++) for (let y = 1; y + 1.6 < HT; y += 2.7) pane(E, (k + .5 - n / 2) * (l / n), y, 1.1, 1.35);
   });
-  if (homey) {   // hipped roof drawn in toward the middle
+  if (homey || small) {   // hipped roof drawn in toward the middle
     const roof = pick(ROOF), up = small ? 1 : 2, e = r.map(p => { const l = hyp(p.x - c.x, p.z - c.z) || 1; return [p.x + (p.x - c.x) / l * .5, by + HT - .1, p.z + (p.z - c.z) / l * .5]; }), k = r.map(p => [c.x + (p.x - c.x) * .28, by + HT + up, c.z + (p.z - c.z) * .28]), g = solid('roof', c.x, c.z);
     e.forEach((p, i) => { const j = (i + 1) % e.length; g.quad(p, e[j], k[j], k[i], UP, roof, 1); }); for (const [x, y, z] of THREE.ShapeUtils.triangulateShape(k.map(p => new THREE.Vector2(p[0], p[2])), [])) g.tri(k[x], k[y], k[z], UP, roof);
   } else { const all = [r, ...a.holes].flat(); for (const [x, y, z] of THREE.ShapeUtils.triangulateShape(r.map(p => new THREE.Vector2(p.x, p.z)), a.holes.map(h => h.map(p => new THREE.Vector2(p.x, p.z))))) solid('plain', c.x, c.z).tri([all[x].x, by + HT, all[x].z], [all[y].x, by + HT, all[y].z], [all[z].x, by + HT, all[z].z], UP, '#77756f'); }
@@ -1156,12 +1166,14 @@ function fence(pts, h, kind = 'link', gates = [], yf = H) {   // leaves gaps whe
   }
 }
 function pitchKind(t) { const s = t.sport || ''; return /baseball|softball/.test(s) ? 'ball' : /tennis|pickleball/.test(s) ? 'tennis' : /basketball/.test(s) ? 'hoops' : /soccer|football|lacrosse|rugby/.test(s) ? 'field' : /volleyball/.test(s) ? 'sand' : /skate|bmx/.test(s) ? 'hard' : 'grass'; }
+function meanColour(r) { if (!aerial) return null; const c = centroid(r), got = []; for (const p of r) for (const k of [.2, .5, .75]) { const q = aerial(c.x + (p.x - c.x) * k, c.z + (p.z - c.z) * k); if (q) got.push(q); } if (got.length < 4) return null; return [0, 1, 2].map(i => got.map(q => q[i]).sort((a, b) => a - b)[got.length >> 1]); }
 function turf(r, fallback) {      // the field's own grass colour from the photo
   if (!aerial) return fallback; const c = centroid(r), got = []; for (const p of r) for (const k of [.3, .55, .8]) { const q = aerial(c.x + (p.x - c.x) * k, c.z + (p.z - c.z) * k); if (q && q[1] >= q[0] && q[1] > q[2]) got.push(q); } if (got.length < 4) return fallback; got.sort((a, b) => a[1] - b[1]); return hex(got[got.length >> 1].map(v => v * 1.08));
 }
 function pitch(a) {
   const k = pitchKind(a.t), r = a.ring, B = fitBox(r), L = '#f4f3ea'; if (!B) return;
-  paintPoly('pitch', r, a.holes, { ball: turf(r, '#7c9f52'), field: turf(r, '#76994e'), grass: turf(r, '#7c9f52'), tennis: '#3f7553', hoops: '#8a4a3a', sand: '#dcc48f', hard: '#a9a7a1' }[k]);
+  const court = k === 'tennis' || k === 'hoops', tone = court && meanColour(r); if (aerial && !court) { if (k === 'ball') { flat.pitch.off = true; diamond(r); flat.pitch.off = false; } return; }
+  paintPoly('pitch', r, a.holes, tone ? hex(tone) : { ball: turf(r, '#7c9f52'), field: turf(r, '#76994e'), grass: turf(r, '#7c9f52'), tennis: '#3f7553', hoops: '#8a4a3a', sand: '#dcc48f', hard: '#a9a7a1' }[k]);
   let { F, w, d } = B; const full = Math.abs(signed(r)) / B.area > .85;
   if (k === 'ball') return diamond(r);
   if (k === 'field' && full && w > 25) {
@@ -1175,9 +1187,9 @@ function pitch(a) {
   }
   if (k === 'hoops') {
     if (!full || w < 12) return; const X = Math.min(w / 2 - .6, 14.3), Z = Math.min(d / 2 - .5, 7.6), key = Math.min(5.8, X * .42), R = Math.min(6.7, Z - .4);
-    flatRect('pitch', F, -X, X, -Z, Z, '#3d6577'); flatBox(F, -X, X, -Z, Z, .08, L); flatRect('pmark', F, -.04, .04, -Z, Z, L); flatArc(F, 0, 0, 1.8, .08, L);
+    flatRect('pitch', F, -X, X, -Z, Z, tone ? hex(tone.map((v, i) => v * [.86, 1.02, .98][i])) : '#3d6577'); flatBox(F, -X, X, -Z, Z, .08, L); flatRect('pmark', F, -.04, .04, -Z, Z, L); flatArc(F, 0, 0, 1.8, .08, L);
     for (const s of [-1, 1]) {
-      const x0 = s > 0 ? X - key : -X; flatRect('pitch', F, x0, x0 + key, -1.83, 1.83, '#8a4a3a'); flatBox(F, x0, x0 + key, -1.83, 1.83, .08, L); flatArc(F, s * (X - 1.6), 0, R, .08, L, s > 0 ? Math.PI / 2 : -Math.PI / 2, s > 0 ? Math.PI * 1.5 : Math.PI / 2);
+      const x0 = s > 0 ? X - key : -X; flatRect('pitch', F, x0, x0 + key, -1.83, 1.83, tone ? hex([Math.min(255, tone[0] * 1.35), tone[1] * .8, tone[2] * .75]) : '#8a4a3a'); flatBox(F, x0, x0 + key, -1.83, 1.83, .08, L); flatArc(F, s * (X - 1.6), 0, R, .08, L, s > 0 ? Math.PI / 2 : -Math.PI / 2, s > 0 ? Math.PI * 1.5 : Math.PI / 2);
       const G = grounded(shift(F, s * (X + .3), 0)); box('plain', G, -.08, .08, 0, 3.4, -.08, .08, '#5a5f63'); box('plain', G, Math.min(0, -s * 1.1), Math.max(0, -s * 1.1), 3.2, 3.32, -.05, .05, '#5a5f63'); box('plain', G, -s * 1.1 - .03, -s * 1.1 + .03, 2.9, 3.95, -.9, .9, '#f5f5f2');
       for (let i = 0; i < 10; i++) { const a = i * Math.PI / 5, q = shift(G, -s * 1.42 + Math.cos(a) * .23, Math.sin(a) * .23); box('plain', q, -.05, .05, 3.03, 3.07, -.05, .05, '#d8531c'); }
       const p = pt(G, 0, 0); wall(p, p, 9, .12);
@@ -1187,18 +1199,19 @@ function pitch(a) {
     const pick2 = Math.abs(w - 36.5) <= Math.abs(d - 36.5) || w < 30; if (!pick2) { F = frame(F.cx, F.cz, F.rx, F.rz);[w, d] = [d, w]; }
     const n = Math.max(1, Math.round(d / 17)), s = w / 36.5 < .8 ? w / 24.5 : 1;
     for (let i = 0; i < n; i++) {
-      const C = grounded(shift(F, 0, (i + .5 - n / 2) * (d / n))), X = 11.885 * s, Z = Math.min(5.485 * s, d / n / 2 - .2), S = Z * .75; flatRect('pitch', C, -X, X, -Z, Z, '#2f5f86'); flatBox(C, -X, X, -Z, Z, .08, L);
+      const C = grounded(shift(F, 0, (i + .5 - n / 2) * (d / n))), X = 11.885 * s, Z = Math.min(5.485 * s, d / n / 2 - .2), S = Z * .75; flatRect('pitch', C, -X, X, -Z, Z, tone ? hex(tone.map((v, i) => v * [.86, 1.02, .98][i])) : '#2f5f86'); flatBox(C, -X, X, -Z, Z, .08, L);
       for (const z of [-S, S]) flatRect('pmark', C, -X, X, z - .04, z + .04, L); for (const x of [-6.4 * s, 6.4 * s]) flatRect('pmark', C, x - .04, x + .04, -S, S, L); flatRect('pmark', C, -6.4 * s, 6.4 * s, -.03, .03, L);
       const q = pt(C, 0, -Z - .6), e = pt(C, 0, Z + .6); solid('link', C.cx, C.cz).quad([q.x, C.y - .3, q.z], [e.x, C.y - .3, e.z], [e.x, C.y + .95, e.z], [q.x, C.y + .95, q.z], dir(C, 1, 0, 0), '#4d5558', 1); box('plain', C, -.03, .03, .92, 1, -Z - .6, Z + .6, '#fff'); for (const z of [-Z - .6, Z + .6]) box('plain', C, -.05, .05, 0, 1.05, z - .05, z + .05, '#2c3a35'); wall(q, e, .9);
     }
   }
 }
 function diamond(r) {   // home plate is the corner nearest to 90° with the longest sides beside it
-  let best = -1e9, H, e1, e2;
-  r.forEach((p, i) => { const a = r[(i + r.length - 1) % r.length], b = r[(i + 1) % r.length], la = hyp(a.x - p.x, a.z - p.z), lb = hyp(b.x - p.x, b.z - p.z), u = { x: (a.x - p.x) / la, z: (a.z - p.z) / la }, v = { x: (b.x - p.x) / lb, z: (b.z - p.z) / lb }, ang = Math.acos(clamp(u.x * v.x + u.z * v.z, -1, 1)), m = { x: p.x + (u.x + v.x) * 2, z: p.z + (u.z + v.z) * 2 }; const sc = Math.min(la, lb) / 20 - Math.abs(ang - Math.PI / 2) * 6 - (inside(m, r) ? 0 : 99); if (sc > best) { best = sc; H = p; e1 = u; e2 = v; } });
+  let best = -1e9, H, e1, e2, corner = 9;
+  r.forEach((p, i) => { const a = r[(i + r.length - 1) % r.length], b = r[(i + 1) % r.length], la = hyp(a.x - p.x, a.z - p.z), lb = hyp(b.x - p.x, b.z - p.z), u = { x: (a.x - p.x) / la, z: (a.z - p.z) / la }, v = { x: (b.x - p.x) / lb, z: (b.z - p.z) / lb }, ang = Math.acos(clamp(u.x * v.x + u.z * v.z, -1, 1)), m = { x: p.x + (u.x + v.x) * 2, z: p.z + (u.z + v.z) * 2 }; const sc = Math.min(la, lb) / 20 - Math.abs(ang - Math.PI / 2) * 6 - (inside(m, r) ? 0 : 99); if (sc > best) { best = sc; corner = Math.abs(ang - Math.PI / 2); H = p; e1 = u; e2 = v; } });
+  if (aerial && corner > .4) return;      // a round infield: no telling where home plate is
   let fx = e1.x + e2.x, fz = e1.z + e2.z, l = hyp(fx, fz); const c = centroid(r); if (l < .3) { fx = c.x - H.x; fz = c.z - H.z; l = hyp(fx, fz); } fx /= l; fz /= l;
   const size = Math.sqrt(Math.abs(signed(r))), big = size > 85, b = big ? 27.43 : 18.29, dirt = '#b98a5a', S = Math.SQRT1_2;
-  const F = frame(H.x + fx * 2.5, H.z + fz * 2.5, fx, fz), q = b * S * 2, R = b * 1.52, P = [];
+  const F = frame(H.x + fx * 2.5, H.z + fz * 2.5, fx, fz), draw = !aerial, q = b * S * 2, R = b * 1.52, P = [];
   P.push(pt(F, 0, -2)); for (let i = 0; i <= 14; i++) { const t = Math.PI / 4 + Math.PI / 2 * i / 14; P.push(pt(F, Math.cos(t) * R, Math.sin(t) * R)); } paintPoly('pitch', P, null, dirt); paintDisc('pitch', F.cx, F.cz, 4, dirt, 22);
   if (big) { const g = b * S, k = 2; paintPoly('pitch', [pt(F, 0, k * 2), pt(F, g - k, g), pt(F, 0, 2 * g - k), pt(F, -g + k, g)], null, turf(r, '#7c9f52')); }
   const m = pt(F, 0, b * .67); paintDisc('pitch', m.x, m.z, big ? 2.7 : 2.4, big ? dirt : '#c49a6b', 20); flatRect('pmark', shift(F, 0, b * .67), -.3, .3, -.08, .08, '#fff');
@@ -1266,13 +1279,13 @@ function treeGeo(kind, lo) {
     const p = [0, 1, 2].map(k => f(a.getX(i + k), a.getY(i + k), a.getZ(i + k))), F = flatN(...p), sz = o.uv || .2, x0 = (o.gaps ? .5 : 0) + rnd() * (.5 - sz), y0 = rnd() * (1 - sz), uv = [[x0, y0], [x0 + sz, y0], [x0 + sz / 2, y0 + sz]];
     p.forEach((q, k) => { let n = F; if (C) { n = [q[0] - C[0], (q[1] - C[1]) * 1.1 + .25, q[2] - C[2]]; const l = hyp(...n) || 1; n = n.map(v => v / l); } const m = C ? clamp(.72 + q[1] * .06, .72, 1.25) * (o.dim || 1) * (.93 + .14 * ((Math.sin(q[0] * 7 + q[2] * 11) + 1) / 2)) : 1; g.vert(...q, n, lin(col).map(v => Math.min(1, v * m * (C ? 1.35 : 1))), ...(C ? uv[k] : [.05, .05])); }); } };
   const jag = (x, y, z) => 1 + .13 * Math.sin(x * 9.1 + y * 5.3 + z * 7.7) + .07 * Math.sin(x * 17 - y * 13 + z * 19);
-  const blob = (r, X, Y, Z, col, sy = .85) => { const f = q => (x, y, z) => { const k = r * q * jag(x, y, z); return [X + x * k, Y + y * k * sy, Z + z * k]; }, mid = [X, Y, Z]; if (lo) return put(new THREE.IcosahedronGeometry(1, 1), f(1.05), col, { mid }); put(new THREE.IcosahedronGeometry(1, 1), f(.9), col, { mid, dim: .72 }); put(new THREE.IcosahedronGeometry(1, 2), f(1.1), col, { mid, gaps: 1, uv: .2 }); };
+  const blob = (r, X, Y, Z, col, sy = .85) => { const f = q => (x, y, z) => { const k = r * q * jag(x, y, z); return [X + x * k, Y + y * k * sy, Z + z * k]; }, mid = [X, Y, Z]; if (lo) return put(new THREE.IcosahedronGeometry(1, lo > 1 ? 0 : 1), f(lo > 1 ? 1.2 : 1.05), col, { mid }); put(new THREE.IcosahedronGeometry(1, 1), f(.9), col, { mid, dim: .72 }); put(new THREE.IcosahedronGeometry(1, 2), f(1.1), col, { mid, gaps: 1, uv: .2 }); };
   const trunk = (r, h, col, x1 = 0, z1 = 0, y0 = 0, x0 = 0, z0 = 0) => put(new THREE.CylinderGeometry(r * .55, r, 1, lo ? 4 : 7, 1, true), (x, y, z) => { const t = y + .5; return [x + x0 + (x1 - x0) * t, y0 + (h - y0) * t, z + z0 + (z1 - z0) * t]; }, col);
   if (kind === 'pine') {
-    trunk(.17, 7, '#5b4634'); const n = lo ? 4 : 7; for (let i = 0; i < n; i++) { const t = i / (n - 1), R = 2.15 * (1 - t) + .45, y = 2 + t * 6.4, h = lo ? 2.9 : 2, mk = (q, o) => put(new THREE.ConeGeometry(R * q, h, lo ? 7 : 12, lo ? 1 : 2, true), (x, Y, z) => { const w = 1 + .16 * Math.sin(Math.atan2(z, x) * 5 + i * 2); return [x * w, y + Y + h / 2 - (h / 2 - Y) * .12 * Math.sin(Math.atan2(z, x) * 7), z * w]; }, '#3b5b3d', { mid: [0, y - .6, 0], ...o }); if (lo) mk(1, {}); else { mk(.82, { dim: .7 }); mk(1.08, { gaps: 1, uv: .14 }); } }
+    trunk(.16, 7, '#8f7763'); const n = lo > 1 ? 2 : lo ? 4 : 7; for (let i = 0; i < n; i++) { const t = i / (n - 1), R = 2.15 * (1 - t) + .45, y = 2 + t * 6.4, h = lo > 1 ? 5.4 : lo ? 2.9 : 2, mk = (q, o) => put(new THREE.ConeGeometry(R * q, h, lo > 1 ? 5 : lo ? 7 : 12, lo ? 1 : 2, true), (x, Y, z) => { const w = 1 + .16 * Math.sin(Math.atan2(z, x) * 5 + i * 2); return [x * w, y + Y + h / 2 - (h / 2 - Y) * .12 * Math.sin(Math.atan2(z, x) * 7), z * w]; }, '#3b5b3d', { mid: [0, y - .6, 0], ...o }); if (lo) mk(1, {}); else { mk(.82, { dim: .7 }); mk(1.08, { gaps: 1, uv: .14 }); } }
   } else {
-    const c = kind === 'gold' ? ['#b98a3c', '#a9682f', '#c49a48'] : ['#54783c', '#4a6d36', '#648743']; trunk(.25, 4.6, '#6b5a49'); if (!lo) for (const [x, z, y] of [[1.2, .5, 5], [-1.1, -.7, 5.1], [.3, -1, 5.8]]) trunk(.1, y, '#665545', x, z, 2.6);
-    blob(2.35, 0, 6, 0, c[0]); blob(1.7, 1.45, 4.9, .55, c[1]); if (!lo) { blob(1.6, -1.35, 5.2, -.75, c[2]); blob(1.45, .2, 7.7, .25, c[2]); blob(1.4, .1, 5, -1.6, c[1]); blob(1.3, -.6, 5.1, 1.5, c[0]); } else blob(1.7, -1.1, 5.6, -.5, c[2]);
+    const c = kind === 'gold' ? ['#b98a3c', '#a9682f', '#c49a48'] : ['#667a3c', '#5b6f36', '#728545']; trunk(.19, 4.8, '#a08c78'); if (!lo) for (const [x, z, y] of [[1.2, .5, 5], [-1.1, -.7, 5.1], [.3, -1, 5.8]]) trunk(.085, y, '#98846f', x, z, 2.6);
+    blob(2.35, 0, 6, 0, c[0]); blob(1.7, 1.45, 4.9, .55, c[1]); if (!lo) { blob(1.6, -1.35, 5.2, -.75, c[2]); blob(1.45, .2, 7.7, .25, c[2]); blob(1.4, .1, 5, -1.6, c[1]); blob(1.3, -.6, 5.1, 1.5, c[0]); } else if (lo < 2) blob(1.7, -1.1, 5.6, -.5, c[2]);
   }
   return g.build();
 }
@@ -1280,14 +1293,14 @@ let chunks = []; const treeMat = new THREE.MeshLambertMaterial({ vertexColors: t
 async function buildTrees() {
   const mat = treeMat, by = new Map(), O = new THREE.Object3D(), col = new THREE.Color(), TC = 110;
   for (const t of trees) { const k = [t.k, Math.floor(t.x / TC), Math.floor(t.z / TC)].join('|'); let l = by.get(k); if (!l) by.set(k, l = []); l.push(t); wall(t, t, 9, .2 * t.s); }
-  const G = treeShapes; if (!G.pine) for (const k of ['green', 'gold', 'pine']) G[k] = [treeGeo(k, 0), treeGeo(k, 1)];
+  const G = treeShapes; if (!G.pine) for (const k of ['green', 'gold', 'pine']) G[k] = [treeGeo(k, 0), treeGeo(k, 1), treeGeo(k, 2)];
   for (const [k, l] of by) { await pause();
-    const [kind, i, j] = k.split('|'), pair = G[kind].map((g, lo) => { const m = new THREE.InstancedMesh(g, mat, l.length); l.forEach((t, n) => { O.position.set(t.x, H(t.x, t.z) - .08, t.z); O.rotation.y = t.r; O.scale.set(t.s * t.f, t.s, t.s * t.f); O.updateMatrix(); m.setMatrixAt(n, O.matrix); m.setColorAt(n, col.setScalar(t.v)); }); m.castShadow = !lo; m.receiveShadow = !lo; m.computeBoundingSphere(); m.visible = false; root.add(m); return m; });
+    const [kind, i, j] = k.split('|'), pair = G[kind].map((g, lo) => { const m = new THREE.InstancedMesh(g, mat, l.length); l.forEach((t, n) => { O.position.set(t.x, H(t.x, t.z) - .08, t.z); O.rotation.y = t.r; O.scale.set(t.s * t.f, t.s, t.s * t.f); O.updateMatrix(); m.setMatrixAt(n, O.matrix); t.c ? col.setRGB(t.c[0] * t.v, t.c[1] * t.v, t.c[2] * t.v) : col.setScalar(t.v); m.setColorAt(n, col); }); m.castShadow = !lo; m.receiveShadow = !lo; m.computeBoundingSphere(); m.visible = false; root.add(m); return m; });
     chunks.push({ x: (+i + .5) * TC, z: (+j + .5) * TC, pair, sec });
   }
   if (shrubs.length) { const g = new Geo(), b = new THREE.IcosahedronGeometry(1, 1), a = b.attributes.position; for (let i = 0; i < a.count; i += 3) { const p = [0, 1, 2].map(k => [a.getX(i + k), a.getY(i + k) * .8 + .55, a.getZ(i + k)]); g.tri(...p, [p[0][0] + p[1][0] + p[2][0], p[0][1] + p[1][1] + p[2][1] - 1.65, p[0][2] + p[1][2] + p[2][2]], '#4a6b35'); } const m = new THREE.InstancedMesh(g.build(), bushMat, shrubs.length); shrubs.forEach((t, n) => { O.position.set(t.x, H(t.x, t.z) - .08, t.z); O.rotation.y = n; O.scale.setScalar(t.s); O.updateMatrix(); m.setMatrixAt(n, O.matrix); m.setColorAt(n, col.setScalar(rr(.8, 1.2))); }); m.castShadow = m.receiveShadow = true; root.add(m); }
 }
-function addTree(x, z, s, kind, force) { if (!mine(x, z) || !force && M.block.get(x, z)) return false; trees.push({ x, z, s, f: rr(.85, 1.2), r: rnd() * 6.28, v: rr(.82, 1.15), k: kind || (rnd() < .2 ? 'pine' : rnd() < .2 ? 'gold' : 'green') }); return true; }
+function addTree(x, z, s, kind, force, tint) { if (!mine(x, z) || !force && M.block.get(x, z)) return false; trees.push({ x, z, s, f: rr(.85, 1.2), r: rnd() * 6.28, v: rr(.82, 1.15), c: tint, k: kind || (rnd() < .2 ? 'pine' : rnd() < .2 ? 'gold' : 'green') }); return true; }
 
 /* ───────────── Assemble the place ───────────── */
 let home = { x: 0, z: 0, yaw: 0 }, stats = {};
@@ -1400,8 +1413,8 @@ async function assemble(q) {
   if (canopy) {      // a tree wherever the photo shows a crown
     const deep = []; for (let x = q.x0 + 2; x < q.x1; x += 5) for (let z = q.z0 + 2; z < q.z1; z += 5) {
       const X = x + rr(-1.6, 1.6), Z = z + rr(-1.6, 1.6); let near = 0, wide = 0; for (let i = -1; i < 2; i++) for (let j = -1; j < 2; j++) { near += canopy.at(X + i * 2, Z + j * 2); wide += canopy.at(X + i * 6, Z + j * 6); }
-      if (near < 6 || M.block.get(X, Z)) continue; const c = canopy.ir.at(X, Z), kind = c && c[0] < 95 ? 'pine' : rnd() < .1 ? 'gold' : 'green'; if (wide > 7) deep.push([X, Z, kind]); else { addTree(X, Z, .6 + wide * .1 + rr(0, .15), kind); }
-    } await pause(); spots.length = 0; const n = TOUCH ? 2600 : 6000, keep = Math.min(1, n / deep.length); for (const [X, Z, k] of deep) if (rnd() < keep) addTree(X, Z, rr(1.15, 1.8), k);
+      if (near < 6 || M.block.get(X, Z)) continue; const c = aerial(X, Z) || [70, 80, 38], m = (c[0] + c[1] + c[2]) / 3, tint = [c[0] / 74, c[1] / 84, c[2] / 40].map(v => clamp(.45 + v * .55 * 60 / Math.max(35, m), .66, 1.3)).map((v, i) => i === 2 ? Math.min(v, .95) : v), kind = m < 34 && rnd() < .6 ? 'pine' : 'green'; if (wide > 6) deep.push([X, Z, kind, tint]); else addTree(X, Z, 1 + wide * .11 + rr(0, .2), kind, false, tint);
+    } await pause(); spots.length = 0; const n = TOUCH ? 2800 : 5500, keep = Math.min(1, n / deep.length); for (const [X, Z, k, c] of deep) if (rnd() < keep) { addTree(X, Z, rr(1.6, 2.35), k, false, c); if (rnd() < (TOUCH ? .12 : .35)) addTree(X + rr(-3, 3), Z + rr(-3, 3), rr(.5, .95), 'green', false, c); }
   }
   const cap = TOUCH ? 3000 : 5500, keep = Math.min(1, cap / spots.length); for (const [x, z] of spots) if (rnd() < keep) addTree(x, z, rr(1, 1.75)); await pause();
   if (!canopy) for (const a of parks) { seed = hash(a.ring[0].x, a.ring[0].z); const ring = [...a.ring, a.ring[0]], L = lineLen(ring); for (let d = 0; d < L; d += rr(7, 13)) { const p = along(ring, d); const k = inside({ x: p.x - p.dz * 3, z: p.z + p.dx * 3 }, a.ring) ? 1 : -1, o = rr(2, 6) * k, x = p.x - p.dz * o, z = p.z + p.dx * o; if (!M.wood.get(x, z)) addTree(x, z, rr(.85, 1.35)); } }
@@ -1411,7 +1424,7 @@ async function assemble(q) {
   streetSigns(roads.filter(r => r.t.highway !== 'service'));
 
   await pause();
-  buildSolids(); await pause(); await buildFlat(pic, (county?.buildings || []).map(b => b.ring).concat(buildings.map(b => b.ring)).filter(r => Math.abs(signed(r)) > 3)); await buildTrees();
+  buildSolids(); await pause(); await buildFlat(pic, (county?.buildings || []).filter(b => b.type !== 9 && b.type !== 8).map(b => b.ring).concat(buildings.map(b => b.ring)).filter(r => Math.abs(signed(r)) > 3)); await buildTrees();
   q.lanes = roads.filter(r => r.t.service !== 'driveway').flatMap(r => r.pts.slice(1).map((p, i) => ({ ax: r.pts[i].x, az: r.pts[i].z, bx: p.x, bz: p.z, name: r.t.name, w: r.w, main: r.t.highway !== 'service' && !/motorway|_link|trunk/.test(r.t.highway) }))); q.named = q.lanes.filter(l => l.name);
   q.parks = parks.filter(a => a.t.name).map(a => ({ ring: a.ring, name: a.t.name })); q.homes = [...homes]; q.page = page; world.add(q.group);
   stats[q.key] = { roads: roads.length, paths: paths.length, streams: streams.length, pitches: pitches.length, mapped: buildings.length, county: county?.buildings.length || 0, houses: made, homes: homes.length, trees: trees.length, bulbs: bulbs.length };
@@ -1426,13 +1439,14 @@ function newSector(i, j) {
   const q = { i, j, key: secKey(i, j), x0: (i - .5) * SEC, x1: (i + .5) * SEC, z0: (j - .5) * SEC, z1: (j + .5) * SEC, state: 'loading', named: [], lanes: [], parks: [] }; sectors.set(q.key, q);
   const soft = p => p.catch(e => { console.warn(q.key, e.message); return null; });
   (async () => {
-    const [map, , c, a] = await Promise.all([mapFor(i, j), loadTerrain(q).catch(e => { if (!hilly) { flatWorld = true; console.warn('terrain', e.message); } else throw e; }), mapKind === 'sample' ? null : soft(loadCounty(q)), mapKind === 'sample' ? null : soft(loadAerial(q))]);
+    const [map, , c, a] = await Promise.all([mapFor(i, j), loadTerrain(q).catch(e => { if (!hilly) { flatWorld = true; console.warn('terrain', e.message); } else throw e; }), mapKind === 'sample' ? null : soft(loadCounty(q)), mapKind === 'sample' ? null : soft(Promise.race([loadAerial(q), new Promise((_, no) => setTimeout(() => no(new Error('photo too slow')), started ? 40000 : 55000))]))]);
     q.map = map || EMPTY; q.county = c && (c.buildings.length || c.roads.length || c.drives.length) ? c : null; if (q.county) countySeen = true; q.aerial = a; q.state = 'loaded'; stream();
   })().catch(e => { console.warn('block', q.key, e.message); q.state = 'failed'; setTimeout(() => { if (sectors.get(q.key) === q) sectors.delete(q.key); }, 6000); });
   return q;
 }
 function wanted(r) { const out = [], x = me.x + me.vx * 5, z = me.z + me.vz * 5; const a = Math.floor((x - r) / SEC + .5), b = Math.floor((x + r) / SEC + .5), c = Math.floor((z - r) / SEC + .5), d = Math.floor((z + r) / SEC + .5); for (let i = a; i <= b; i++) for (let j = c; j <= d; j++) { const box = { x0: (i - .5) * SEC, x1: (i + .5) * SEC, z0: (j - .5) * SEC, z1: (j + .5) * SEC }, g = Math.min(gapTo(box, x, z), gapTo(box, me.x, me.z) + 1); if (g < r && gapTo(box, 0, 0) < radius) out.push([g, i, j]); } return out.sort((p, q) => p[0] - q[0]); }
 function stream() {
+  if (started && mapKind !== 'sample') for (const [, i, j] of wanted(LOADR + 1700)) { if (photosOut > 3) break; if (!photoJobs.has(secKey(i, j))) photoBlob({ key: secKey(i, j), x0: (i - .5) * SEC, x1: (i + .5) * SEC, z0: (j - .5) * SEC, z1: (j + .5) * SEC }).catch(() => {}); }
   let busy = 0; for (const q of sectors.values()) if (q.state === 'loading') busy++;
   for (const [, i, j] of wanted(LOADR + (started ? 500 : 0))) if (!sectors.has(secKey(i, j)) && busy < 9) { newSector(i, j); busy++; }
   for (const q of [...sectors.values()]) { const g = gapTo(q, me.x, me.z); if (q.state === 'ready' && g > LOADR + 380 || q.state === 'loaded' && g > LOADR + 1300) dropSector(q); }
@@ -1445,7 +1459,7 @@ function dropSector(q) {
 const clearSpot = (x, z, r) => { for (const q of sectors.values()) if (q.grid) for (let i = -1; i < 2; i++) for (let j = -1; j < 2; j++) for (const s of q.grid.get(hk(Math.floor(x / HG) + i, Math.floor(z / HG) + j)) || []) { const n = nearSeg(x, z, s); if (hyp(n.x - x, n.z - z) < r + s.r) return false; } return true; };
 function findHome(map) {      // the open point of Cloverdale Park closest to the requested coordinates
   const all = map.areas, park = all.find(a => /cloverdale/i.test(a.t.name || '') && a.t.leisure === 'park') || all.filter(a => a.t.leisure === 'park' && gapTo({ x0: a.box[0], z0: a.box[1], x1: a.box[2], z1: a.box[3] }, 0, 0) < 200).sort((a, b) => Math.abs(signed(b.ring)) - Math.abs(signed(a.ring)))[0], c = park ? centroid(park.ring) : { x: 0, z: 0 };
-  const aim = !park || inside({ x: 0, z: 0 }, park.ring) ? { x: 0, z: 0 } : c; let best = 1e9;
+  const fields = park ? all.filter(a => a.t.leisure === 'pitch').map(a => centroid(a.ring)).filter(p => inside(p, park.ring) || hyp(p.x - c.x, p.z - c.z) < 160) : [], aim = fields.length ? mid(fields) : !park || inside({ x: 0, z: 0 }, park.ring) ? { x: 0, z: 0 } : c; let best = 1e9;
   for (let x = aim.x - 300; x < aim.x + 300; x += 4) for (let z = aim.z - 300; z < aim.z + 300; z += 4) { const d = hyp(x - aim.x, z - aim.z); if (d < best && readyAt(x, z) && !M.block.get(x, z) && !M.wood.get(x, z) && (!park || inside({ x, z }, park.ring)) && clearSpot(x, z, 6)) { best = d; home = { x, z }; } }
   const see = all.filter(a => /^(pitch|playground)$/.test(a.t.leisure || '')).map(a => centroid(a.ring)).filter(p => hyp(p.x - home.x, p.z - home.z) > 12).sort((p, q) => hyp(p.x - home.x, p.z - home.z) - hyp(q.x - home.x, q.z - home.z))[0] || c; home.yaw = Math.atan2(home.x - see.x, home.z - see.z); stats.park = park?.t.name;
 }
@@ -1622,7 +1636,7 @@ function draw(now) {
   sky.position.copy(camera.position); backdrop.position.set(me.x, me.y - 3, me.z); sky.material.uniforms.t.value = calm ? 0 : now / 1000; if (!calm) T.water.offset.set(now * 4e-5, now * 1.5e-5);
   if (!shadowAt || hyp(shadowAt.x - me.x, shadowAt.z - me.z) > (car1.on && Math.abs(car1.v) > 12 ? 20 : 9)) {
     shadowAt = { x: me.x, z: me.z }; sun.target.position.set(me.x, me.y, me.z); sun.position.copy(sun.target.position).addScaledVector(SUN, 170); renderer.shadowMap.needsUpdate = true;
-    for (const c of chunks) { const near = hyp(c.x - me.x, c.z - me.z) < (TOUCH ? 95 : 150); c.pair[0].visible = near; c.pair[1].visible = !near && hyp(c.x - me.x, c.z - me.z) < VIEW + 100; }
+    for (const c of chunks) { const d = hyp(c.x - me.x, c.z - me.z), k = d > VIEW + 100 ? 3 : d < (TOUCH ? 90 : 140) ? 0 : d < (TOUCH ? 190 : 290) ? 1 : 2; c.pair.forEach((m, i) => { m.visible = i === k; }); }
     refreshCells();
     for (const c of closeUps) c.m.visible = hyp(c.x - me.x, c.z - me.z) < FINE_VIEW;
   }
