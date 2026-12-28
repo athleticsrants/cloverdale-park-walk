@@ -72,9 +72,9 @@ kbd{font:inherit;font-weight:700;border:1.5px solid var(--ink);border-radius:4px
 <script type="module">
 /* ───────────── Settings ───────────── */
 const LAT0 = 38.6227, LON0 = -77.3187;
-const RADIUS = 500;          // metres of OpenStreetMap data to request
-const CLIP = 560;            // roads and paths are trimmed here
-const EDGE = 525;            // the walker stops here
+const RADIUS = 1000;         // metres of OpenStreetMap data to request
+const CLIP = 1060;           // roads and paths are trimmed here
+const EDGE = 1025;           // the walker stops here
 const HOUSE_CLEARANCE = 15;  // no procedural house within this distance of a mapped building
 const EYE = 1.7;
 const ENDPOINTS = [
@@ -82,7 +82,7 @@ const ENDPOINTS = [
   'https://overpass.private.coffee/api/interpreter',
   'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
 ];
-const CACHE_KEY = 'cloverdale-osm-v1', CACHE_DAYS = 7;
+const CACHE_KEY = 'cloverdale-osm-1km', CACHE_DAYS = 7;
 const TOUCH = matchMedia('(pointer:coarse)').matches;
 
 const $ = id => document.getElementById(id);
@@ -118,8 +118,9 @@ $('view').append(renderer.domElement);
 
 const scene = new THREE.Scene();
 const HAZE = 0xcfdde4;
-scene.fog = new THREE.Fog(HAZE, 110, 640);
-const camera = new THREE.PerspectiveCamera(70, 1, 0.15, 900);
+const VIEW = TOUCH ? 480 : 640;      // metres before everything fades into haze
+scene.fog = new THREE.Fog(HAZE, 110, VIEW);
+const camera = new THREE.PerspectiveCamera(70, 1, 0.15, VIEW + 80);
 camera.rotation.order = 'YXZ';
 const SUN = new THREE.Vector3(-0.55, 0.62, 0.56).normalize();   // mid-afternoon, south-west
 scene.add(new THREE.HemisphereLight(0xcfe3f5, 0x7d7a58, 1.75));
@@ -172,7 +173,7 @@ const T = {
 };
 
 /* ───────────── Hills: a height grid from Terrain Tiles (USGS survey data in the US) ───────────── */
-const TG = 8, TN = 88, TW = 2 * TN + 1, TEDGE = TG * TN;      // 8 m grid reaching 704 m each way
+const TG = 10, TN = 118, TW = 2 * TN + 1, TEDGE = TG * TN;      // 10 m grid reaching 1180 m each way
 const hgt = new Float32Array(TW * TW), slopeX = new Float32Array(TW * TW), slopeZ = new Float32Array(TW * TW);
 let hilly = false, seaBase = 0;     // seaBase = metres above sea level at the starting coordinates
 function H(x, z) {      // exact height on the same triangles that get drawn
@@ -230,9 +231,13 @@ async function loadTerrain() {
 
 /* ───────────── Geometry collector ───────────── */
 const _c = new THREE.Color(), colours = new Map();
-const lin = c => { let v = colours.get(c); if (!v) { _c.set(c); colours.set(c, v = [_c.r, _c.g, _c.b]); } return v; };
-class Geo {
-  p = []; n = []; c = []; u = [];
+const lin = c => { if (Array.isArray(c)) return c; let v = colours.get(c); if (!v) { _c.set(c); colours.set(c, v = [_c.r, _c.g, _c.b]); } return v; };
+class Geo {   // growing typed arrays: 32 bytes a vertex, so a phone can hold hundreds of houses
+  len = 0; cap = 0;
+  vert(x, y, z, n, c, u, v) {
+    if (this.len === this.cap) { const k = this.cap = Math.max(192, this.cap * 1.6 | 0), grow = (T, o, m) => { const q = new T(k * m); if (o) q.set(o); return q; }; this.p = grow(Float32Array, this.p, 3); this.n = grow(Int8Array, this.n, 4); this.c = grow(Uint16Array, this.c, 4); this.u = grow(Float32Array, this.u, 2); }
+    const i = this.len++, a = i * 3, b = i * 4; this.p[a] = x; this.p[a + 1] = y; this.p[a + 2] = z; for (let k = 0; k < 3; k++) { this.n[b + k] = Math.round(n[k] * 127); this.c[b + k] = Math.min(65535, c[k] * 65535); } this.c[b + 3] = 65535; this.u[i * 2] = u; this.u[i * 2 + 1] = v;
+  }
   tri(a, b, d, hint, col, uv) {   // the hint is the outward direction, so point order never matters
     const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = d[0] - a[0], vy = d[1] - a[1], vz = d[2] - a[2];
     let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
@@ -242,7 +247,7 @@ class Geo {
     let P = [a, b, d], U = uv;
     if (nx * hint[0] + ny * hint[1] + nz * hint[2] < 0) { P = [a, d, b]; U = [uv[0], uv[2], uv[1]]; nx = -nx; ny = -ny; nz = -nz; }
     const k = lin(col);
-    for (let i = 0; i < 3; i++) { this.p.push(...P[i]); this.n.push(nx, ny, nz); this.c.push(...k); this.u.push(...U[i]); }
+    const N = [nx, ny, nz]; for (let i = 0; i < 3; i++) this.vert(P[i][0], P[i][1], P[i][2], N, k, U[i][0], U[i][1]);
   }
   quad(a, b, c, d, hint, col, wall) {
     let uv;
@@ -250,10 +255,10 @@ class Geo {
     this.tri(a, b, c, hint, col, uv && [uv[0], uv[1], uv[2]]);
     this.tri(a, c, d, hint, col, uv && [uv[0], uv[2], uv[3]]);
   }
-  build() {
+  build(once) {   // once: hand the data to the graphics chip and free it here
     const g = new THREE.BufferGeometry();
-    for (const [k, a, s] of [['position', this.p, 3], ['normal', this.n, 3], ['color', this.c, 3], ['uv', this.u, 2]]) g.setAttribute(k, new THREE.Float32BufferAttribute(a, s));
-    return g;
+    for (const [k, a, m, unit] of [['position', this.p, 3], ['normal', this.n, 4, true], ['color', this.c, 4, true], ['uv', this.u, 2]]) { const t = new THREE.BufferAttribute(a.slice(0, this.len * m), m, unit); if (once) t.onUpload(function () { this.array = null; }); g.setAttribute(k, t); }
+    g.computeBoundingSphere(); return g;
   }
 }
 const UP = [0, 1, 0];
@@ -261,10 +266,11 @@ const UP = [0, 1, 0];
 const clipPoly = (P, ax, lim, sign) => { const o = []; for (let i = 0; i < P.length; i++) { const a = P[i], b = P[(i + 1) % P.length], da = (a[ax] - lim) * sign, db = (b[ax] - lim) * sign; if (da >= 0) o.push(a); if (da * db < 0) { const t = da / (da - db); o.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]); } } return o; };
 const clipDiag = (P, s, sign) => { const o = []; for (let i = 0; i < P.length; i++) { const a = P[i], b = P[(i + 1) % P.length], da = (a[0] + a[1] - s) * sign, db = (b[0] + b[1] - s) * sign; if (da >= 0) o.push(a); if (da * db < 0) { const t = da / (da - db); o.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]); } } return o; };
 class Drape extends Geo {
-  emit(P, k) { for (let i = 1; i < P.length - 1; i++) { const A = P[0], B = P[i], C = P[i + 1]; if (Math.abs((B[0] - A[0]) * (C[1] - A[1]) - (B[1] - A[1]) * (C[0] - A[0])) < 1e-5) continue; for (const [x, z] of [A, B, C]) { this.p.push(x, H(x, z), z); this.n.push(...groundNormal(x, z)); this.c.push(...k); this.u.push(x, z); } } }
+  blocks = new Map();
+  emit(P, k) { for (let i = 1; i < P.length - 1; i++) { const A = P[0], B = P[i], C = P[i + 1]; if (Math.abs((B[0] - A[0]) * (C[1] - A[1]) - (B[1] - A[1]) * (C[0] - A[0])) < 1e-5) continue; const key = Math.floor((A[0] + B[0] + C[0]) / 1200) + '|' + Math.floor((A[1] + B[1] + C[1]) / 1200); let g = this.blocks.get(key); if (!g) this.blocks.set(key, g = new Geo()); for (const [x, z] of [A, B, C]) g.vert(x, H(x, z), z, groundNormal(x, z), k, x, z); } }
   tri(a, b, d, hint, col) {
     let P = [[a[0], a[2]], [b[0], b[2]], [d[0], d[2]]]; if ((P[1][1] - P[0][1]) * (P[2][0] - P[0][0]) - (P[1][0] - P[0][0]) * (P[2][1] - P[0][1]) < 0) P = [P[0], P[2], P[1]];
-    const k = lin(col); if (!hilly) return this.emit(P, k);
+    const k = lin(col);
     const cell = v => clamp(Math.floor(v / TG), -TN, TN - 1), xs = P.map(q => q[0]), i0 = cell(Math.min(...xs)), i1 = cell(Math.max(...xs));
     for (let i = i0; i <= i1; i++) {
       const Q = i0 === i1 ? P : clipPoly(clipPoly(P, 0, i * TG, 1), 0, (i + 1) * TG, -1); if (Q.length < 3) continue;
@@ -303,15 +309,14 @@ function buildGround() {
 function buildFlat() {
   buildGround();
   LAYERS.forEach((l, i) => {
-    if (!flat[l].p.length) return;
+    if (!flat[l].blocks.size) return;
     const green = ['ground', 'land', 'wood', 'park'].includes(l);
     const o = { vertexColors: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1 - i * .15, polygonOffsetUnits: -8 - i * 2 };
     const m = l === 'water' ? new THREE.MeshPhongMaterial({ ...o, map: T.water, specular: 0x8a9aa0, shininess: 60 })
       : new THREE.MeshLambertMaterial({ ...o, map: l === 'mark' || l === 'pmark' ? null : green || l === 'pitch' ? T.grass : T.grit });
     if (l !== 'mark' && l !== 'pmark' && l !== 'water') broadNoise(m);
-    const mesh = new THREE.Mesh(flat[l].build(), m);
-    mesh.renderOrder = -50 + i; mesh.receiveShadow = true; mesh.frustumCulled = false;
-    world.add(mesh);
+    for (const g of flat[l].blocks.values()) { const mesh = new THREE.Mesh(g.build(true), m); mesh.renderOrder = -50 + i; mesh.receiveShadow = true; world.add(mesh); }
+    flat[l].blocks.clear();
   });
 }
 
@@ -331,9 +336,11 @@ const solidMat = {
 };
 function buildSolids() {
   for (const [k, g] of solids) {
-    const b = k.split('|')[0], m = new THREE.Mesh(g.build(), solidMat[b]);
+    if (!g.len) continue;
+    const b = k.split('|')[0], m = new THREE.Mesh(g.build(true), solidMat[b]);
     m.castShadow = b !== 'link' && b !== 'glass'; m.receiveShadow = b !== 'link'; world.add(m);
   }
+  solids.clear();
 }
 
 /* ───────────── Flat painting helpers ───────────── */
@@ -386,14 +393,15 @@ function box(bucket, F, x0, x1, y0, y1, z0, z1, col) {
 }
 
 /* ───────────── Yes/no maps, 1 pixel per metre ───────────── */
-const MS = 1240, MH = MS / 2;
+const MS = 2 * (CLIP + 60), MH = MS / 2;
 class Mask {
-  constructor() { const c = document.createElement('canvas'); c.width = c.height = MS; const g = this.g = c.getContext('2d', { willReadFrequently: true }); g.translate(MH, MH); g.lineCap = g.lineJoin = 'round'; }
-  path(rings, close) { this.g.beginPath(); for (const r of rings) { r.forEach((p, i) => i ? this.g.lineTo(p.x, p.z) : this.g.moveTo(p.x, p.z)); if (close) this.g.closePath(); } }
-  area(rings, grow = 0) { this.path(rings, 1); this.g.fill('evenodd'); if (grow) { this.g.lineWidth = grow * 2; this.g.stroke(); } }
-  line(pts, w) { this.path([pts]); this.g.lineWidth = w; this.g.stroke(); }
-  disc(x, z, r) { this.g.beginPath(); this.g.arc(x, z, r, 0, 7); this.g.fill(); }
-  freeze() { const d = this.g.getImageData(0, 0, MS, MS).data; this.a = new Uint8Array(MS * MS); for (let i = 0; i < this.a.length; i++) this.a[i] = d[i * 4 + 3] > 100 ? 1 : 0; this.g.canvas.width = 1; this.g = null; }
+  ops = [];   // drawing is replayed on one shared canvas, since seven this size would strain a phone
+  static canvas() { if (!Mask.g) { const c = document.createElement('canvas'); c.width = c.height = MS; Mask.g = c.getContext('2d', { willReadFrequently: true }); Mask.g.lineCap = Mask.g.lineJoin = 'round'; } return Mask.g; }
+  path(g, rings, close) { g.beginPath(); for (const r of rings) { r.forEach((p, i) => i ? g.lineTo(p.x, p.z) : g.moveTo(p.x, p.z)); if (close) g.closePath(); } }
+  area(rings, grow = 0) { this.ops.push(g => { this.path(g, rings, 1); g.fill('evenodd'); if (grow) { g.lineWidth = grow * 2; g.stroke(); } }); }
+  line(pts, w) { this.ops.push(g => { this.path(g, [pts]); g.lineWidth = w; g.stroke(); }); }
+  disc(x, z, r) { this.ops.push(g => { g.beginPath(); g.arc(x, z, r, 0, 7); g.fill(); }); }
+  freeze() { const g = Mask.canvas(); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, MS, MS); g.translate(MH, MH); for (const f of this.ops) f(g); const d = g.getImageData(0, 0, MS, MS).data; this.a = new Uint8Array(MS * MS); for (let i = 0; i < this.a.length; i++) this.a[i] = d[i * 4 + 3] > 100 ? 1 : 0; this.ops = []; }
   get(x, z) { x = Math.floor(x + MH); z = Math.floor(z + MH); return x < 0 || z < 0 || x >= MS || z >= MS ? 0 : this.a[z * MS + x]; }
   eachIn(F, x0, x1, z0, z1, fn) { const nx = Math.ceil((x1 - x0) / .8), nz = Math.ceil((z1 - z0) / .8); for (let i = 0; i <= nx; i++) for (let j = 0; j <= nz; j++) { const p = pt(F, x0 + (x1 - x0) * i / nx, z0 + (z1 - z0) * j / nz); if (fn(p)) return true; } return false; }
   hits(F, ...r) { return this.eachIn(F, ...r, p => this.get(p.x, p.z)); }
@@ -430,8 +438,14 @@ async function askOverpass(url) {
     return j;
   } finally { clearTimeout(timer); }
 }
+// The map is too big for localStorage, so it goes in the browser's page cache.
+const saved = {
+  async get() { try { return await (await (await caches.open(CACHE_KEY)).match('https://map.saved/'))?.json(); } catch (e) {} },
+  async set(t, elements) { try { await (await caches.open(CACHE_KEY)).put('https://map.saved/', new Response(JSON.stringify({ t, d: { elements } }))); } catch (e) {} },
+  async clear() { try { await caches.delete(CACHE_KEY); } catch (e) {} },
+};
 async function fromOverpass() {
-  try { const c = JSON.parse(localStorage.getItem(CACHE_KEY)); if (c && Date.now() - c.t < CACHE_DAYS * 864e5) return { data: c.d, kind: 'saved' }; } catch (e) {}
+  try { const c = await saved.get(); if (c && Date.now() - c.t < CACHE_DAYS * 864e5) return { data: c.d, kind: 'saved' }; } catch (e) {}
   // Ask one server at a time and only move on if it fails or takes over 9 seconds.
   const data = await new Promise((ok, fail) => {
     let i = 0, failed = 0, timer, done = false;
@@ -443,7 +457,7 @@ async function fromOverpass() {
     };
     next();
   });
-  try { localStorage.setItem(CACHE_KEY, JSON.stringify({ t: Date.now(), d: { elements: data.elements } })); } catch (e) {}
+  saved.set(Date.now(), data.elements);
   return { data, kind: 'live' };
 }
 // Overpass has the most detail, so it gets a 14 second head start over OpenFreeMap.
@@ -847,7 +861,7 @@ function streetSigns(roads) {
 /* ───────────── Trees ───────────── */
 const trees = [], shrubs = [];
 function treeGeo(kind, lo) {
-  const g = new Geo(), put = (geo, f, col, shade) => { geo = geo.index ? geo.toNonIndexed() : geo; const a = geo.attributes.position; const V = i => f(a.getX(i), a.getY(i), a.getZ(i)); for (let i = 0; i < a.count; i += 3) { const p = [V(i), V(i + 1), V(i + 2)], c = [0, 1, 2].map(k => (p[0][k] + p[1][k] + p[2][k]) / 3), o = f(0, 0, 0); const h = [c[0] - o[0], c[1] - o[1], c[2] - o[2]]; const s0 = g.c.length; g.tri(...p, h, col); const m = shade ? clamp(.55 + c[1] * .075, .55, 1.12) : 1; for (let k = s0; k < g.c.length; k++) g.c[k] *= m; } };
+  const g = new Geo(), put = (geo, f, col, shade) => { geo = geo.index ? geo.toNonIndexed() : geo; const a = geo.attributes.position; const V = i => f(a.getX(i), a.getY(i), a.getZ(i)); for (let i = 0; i < a.count; i += 3) { const p = [V(i), V(i + 1), V(i + 2)], c = [0, 1, 2].map(k => (p[0][k] + p[1][k] + p[2][k]) / 3), o = f(0, 0, 0); const h = [c[0] - o[0], c[1] - o[1], c[2] - o[2]]; const m = shade ? clamp(.55 + c[1] * .075, .55, 1.12) : 1; g.tri(...p, h, lin(col).map(v => v * m)); } };
   const jag = (x, y, z) => 1 + .16 * Math.sin(x * 9.1 + y * 5.3 + z * 7.7);
   const blob = (r, X, Y, Z, col, d, sy = .85) => put(new THREE.IcosahedronGeometry(1, lo ? 0 : d), (x, y, z) => { const k = r * jag(x, y, z); return [X + x * k, Y + y * k * sy, Z + z * k]; }, col, 1);
   const trunk = (r, h, col) => put(new THREE.CylinderGeometry(r * .6, r, h, lo ? 3 : 6, 1, true), (x, y, z) => [x, y + h / 2, z], col);
@@ -892,7 +906,7 @@ async function assemble(map) {
   const junction = [], bulbs = [];
   for (const [id, n] of map.degree) { const p = map.nodes.get(id); if (hyp(p.x, p.z) > CLIP) continue; if (n > 2) junction.push(p); }
   for (const r of roads) for (const p of r.pts) if (p.id != null) { const tag = p.tags?.highway; const dead = r.t.highway === 'residential' && map.degree.get(p.id) === 1 && hyp(p.x, p.z) < RADIUS - 5 && !roads.some(o => o.pts.some((q, i) => i && o.pts[i - 1] !== p && q !== p && (n => hyp(n.x - p.x, n.z - p.z) < 4)(nearSeg(p.x, p.z, { ax: o.pts[i - 1].x, az: o.pts[i - 1].z, bx: q.x, bz: q.z })))); if ((dead || /turning_(circle|loop)/.test(tag || '')) && !bulbs.some(b => b.p === p)) { const i = r.pts.indexOf(p), q = r.pts[i - 1] || r.pts[i + 1], l = hyp(p.x - q.x, p.z - q.z) || 1, R = r.t.highway === 'service' ? 6 : 10.5; bulbs.push({ p, R, dx: (p.x - q.x) / l, dz: (p.z - q.z) / l, res: r.t.highway === 'residential' }); M.block.disc(p.x, p.z, R + 2); M.way.disc(p.x, p.z, R); } }
-  Object.values(M).forEach(m => m.freeze());
+  for (const m of Object.values(M)) m.freeze(); Mask.g.canvas.width = 1; Mask.g = null;
 
   // land
   for (const a of areas) { const t = a.t; if (t.building) continue; const c = /grass|meadow|village_green/.test(t.landuse || '') || t.natural === 'grassland' ? '#80a352' : t.natural === 'scrub' || t.natural === 'heath' ? '#70864a' : t.natural === 'wetland' ? '#66784a' : /commercial|retail|industrial/.test(t.landuse || '') ? '#a3a08f' : null; if (c) paintPoly('land', a.ring, a.holes, c); }
@@ -950,11 +964,11 @@ async function assemble(map) {
   progress('Planting trees…', 88); await breathe();
   for (const p of map.trees) addTree(p.x, p.z, rr(.9, 1.3), 0, true);
   const spots = []; for (let x = -CLIP; x < CLIP; x += 6) for (let z = -CLIP; z < CLIP; z += 6) { const X = x + rr(0, 5.4), Z = z + rr(0, 5.4); if (hyp(X, Z) < CLIP && M.wood.get(X, Z) && !M.block.get(X, Z)) spots.push([X, Z]); }
-  const cap = TOUCH ? 3200 : 6500, keep = Math.min(1, cap / spots.length); for (const [x, z] of spots) if (rnd() < keep) addTree(x, z, rr(1, 1.75));
+  const cap = TOUCH ? 8000 : 18000, keep = Math.min(1, cap / spots.length); for (const [x, z] of spots) if (rnd() < keep) addTree(x, z, rr(1, 1.75));
   for (const a of parks) { const c = centroid(a.ring), ring = [...a.ring, a.ring[0]], L = lineLen(ring); for (let d = 0; d < L; d += rr(7, 13)) { const p = along(ring, d); if (hyp(p.x, p.z) > CLIP) continue; const k = inside({ x: p.x - p.dz * 3, z: p.z + p.dx * 3 }, a.ring) ? 1 : -1, o = rr(2, 6) * k, x = p.x - p.dz * o, z = p.z + p.dx * o; if (!M.wood.get(x, z)) addTree(x, z, rr(.85, 1.35)); } }
 
   // a belt of trees past the walking limit closes off the horizon
-  for (let i = 0; i < 900; i++) { const a = i / 900 * Math.PI * 2, r = rr(EDGE + 14, EDGE + 62), x = Math.cos(a) * r, z = Math.sin(a) * r; if (!M.block.get(x, z)) addTree(x, z, rr(1.1, 1.8)); }
+  for (let i = 0; i < 1800; i++) { const a = i / 1800 * Math.PI * 2, r = rr(EDGE + 14, EDGE + 62), x = Math.cos(a) * r, z = Math.sin(a) * r; if (!M.block.get(x, z)) addTree(x, z, rr(1.1, 1.8)); }
 
   // home spot: the open point of Cloverdale Park closest to the requested coordinates
   const park = parks.find(a => /cloverdale/i.test(a.t.name || '')) || parks.sort((a, b) => Math.abs(signed(b.ring)) - Math.abs(signed(a.ring)))[0], c = park ? centroid(park.ring) : { x: 0, z: 0 };
@@ -1036,7 +1050,7 @@ $('mapfile').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
   try {
     const elements = parseMapFile(await f.text());
-    try { localStorage.setItem(CACHE_KEY, JSON.stringify({ t: Date.now() + 3650 * 864e5, d: { elements } })); } catch (_) {}
+    saved.set(Date.now() + 3650 * 864e5, elements);
     ready = false; $('src').hidden = true; $('load').hidden = false; clearWorld();
     await show({ elements }, 'file');
   }
@@ -1086,7 +1100,7 @@ try {
   await show(data, kind);
   if (!window.TESTING) requestAnimationFrame(loop);
 } catch (e) {
-  console.error(e); try { localStorage.removeItem(CACHE_KEY); } catch (_) {}
+  console.error(e); saved.clear();
   progress('Something went wrong while building the map: ' + e.message, 0); $('retry').hidden = false;
 }
 </script>
