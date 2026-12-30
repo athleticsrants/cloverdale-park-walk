@@ -63,7 +63,19 @@ kbd{font:inherit;font-weight:700;border:1.5px solid var(--ink);border-radius:4px
 #going{position:fixed;inset:0;margin:auto;width:min(400px,calc(100vw - 24px));height:fit-content;z-index:4;background:var(--plate);border-radius:9px;padding:18px;box-shadow:0 6px 26px #0005;font-weight:700;font-size:18px;text-align:center}
 #going small{display:block;font-weight:500;margin-top:4px}
 #cam{background:var(--plate)!important;color:var(--ink)!important}
-@media (pointer:coarse){#rides{bottom:calc(122px + env(safe-area-inset-bottom))}}
+@media (pointer:coarse){
+#rides{right:calc(10px + env(safe-area-inset-right));bottom:calc(92px + env(safe-area-inset-bottom));gap:8px;align-items:flex-end}
+#rides button{position:relative;min-height:32px;padding:3px 10px;font-size:12.5px;line-height:1.1;opacity:.86;box-shadow:0 1px 4px #0004}
+#rides button::after{content:"";position:absolute;inset:-4px -10px -4px -14px}
+#jump{width:58px;height:58px;font-size:13px;right:calc(12px + env(safe-area-inset-right));bottom:calc(22px + env(safe-area-inset-bottom))}
+#hud{width:min(208px,calc(100vw - 24px));font-size:12.5px}
+#place{font-size:15px;padding:7px 11px 5px}
+#plate{padding:7px 10px}
+#src{font-size:11px;margin-top:3px}
+#btns{margin-top:6px}
+#btns button{min-height:36px;padding:3px 8px;font-size:12px;line-height:1.15}
+}
+@media (pointer:coarse) and (max-height:480px){#rides{flex-flow:row wrap-reverse;justify-content:flex-end;max-width:300px;bottom:calc(26px + env(safe-area-inset-bottom));right:calc(82px + env(safe-area-inset-right))}}
 [hidden]{display:none!important}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
@@ -104,7 +116,7 @@ kbd{font:inherit;font-weight:700;border:1.5px solid var(--ink);border-radius:4px
 <script type="module">
 /* ───────────── Settings ───────────── */
 const LAT0 = 38.6227, LON0 = -77.3187;
-const VERSION = 'Dec 30 a';     // shown in the panel, to tell a stale page from a new one
+const VERSION = 'Dec 30 b';     // shown in the panel, to tell a stale page from a new one
 const SEC = 800;             // the world is built in square blocks this many metres wide
 const LIMIT = 160000;        // how far from the park you can go, about 100 miles
 const RADIUS = 1000;         // a loaded map file has to cover this much around the park
